@@ -9,6 +9,7 @@
   import { api } from './lib/api'
   import { ui, type Tab } from './lib/ui.svelte'
   import { focus, startFor } from './lib/focus.svelte'
+  import { update, checkForUpdate, installUpdate, isAndroid } from './lib/update.svelte'
 
   const tabs: [Tab, string][] = [
     ['today', 'Today'],
@@ -58,6 +59,15 @@
     }
   })
 
+  // The phone looks for a newer release on launch and when it comes back to the front.
+  $effect(() => {
+    if (!isAndroid) return
+    checkForUpdate()
+    const onVisible = () => document.visibilityState === 'visible' && checkForUpdate()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  })
+
   $effect(() => {
     const bump = () => tick++
     window.addEventListener('focus', bump)
@@ -78,6 +88,22 @@
   {/each}
 </nav>
 
+{#if update.url && update.dismissed !== update.latest}
+  <div class="update">
+    <span>timlo <strong>{update.latest}</strong> is available</span>
+    <span class="spacer"></span>
+    {#if update.phase === 'downloading'}
+      <span class="progress"><span style:width="{update.percent}%"></span></span>
+      <span class="pct">{update.percent}%</span>
+    {:else}
+      {#if update.phase === 'permission'}<span class="hint">Allow installs from timlo, then tap again</span>{/if}
+      <button class="primary" onclick={installUpdate}>Update</button>
+      <button class="ghost" onclick={() => (update.dismissed = update.latest)} aria-label="Later">✕</button>
+    {/if}
+  </div>
+  {#if update.error}<p class="error update-error">{update.error}</p>{/if}
+{/if}
+
 <main>
   {#if ui.tab === 'today'}
     <DayView refreshKey={tick} />
@@ -93,6 +119,47 @@
 </main>
 
 <style>
+  .update {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0.75rem auto 0;
+    max-width: 1100px;
+    width: calc(100% - 1.5rem);
+    padding: 0.5rem 0.6rem 0.5rem 0.9rem;
+    border-radius: var(--radius);
+    background: var(--now-bg);
+    border: 1px solid color-mix(in srgb, var(--now) 40%, var(--border));
+    font-size: 0.9rem;
+  }
+  .update .hint {
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  .progress {
+    width: 7rem;
+    height: 0.4rem;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  .progress span {
+    display: block;
+    height: 100%;
+    background: var(--now);
+    transition: width 0.3s;
+  }
+  .pct {
+    font-variant-numeric: tabular-nums;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  .update-error {
+    max-width: 1100px;
+    margin: 0.5rem auto 0;
+    width: calc(100% - 1.5rem);
+  }
   nav {
     position: sticky;
     top: 0;

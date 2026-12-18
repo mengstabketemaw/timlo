@@ -59,6 +59,22 @@ pub const TABLES: &[TableSpec] = &[
         cols: &["id", "parent_id", "title", "notes", "done", "done_at", "created_at", "updated_at", "deleted"],
     },
     TableSpec {
+        name: "task_steps",
+        pk: "id",
+        cols: &[
+            "id",
+            "task_id",
+            "kind",
+            "title",
+            "note",
+            "started_at",
+            "ended_at",
+            "remind_at",
+            "updated_at",
+            "deleted",
+        ],
+    },
+    TableSpec {
         name: "focus_sessions",
         pk: "id",
         cols: &["id", "date", "started_at", "minutes", "block_title", "updated_at", "deleted"],

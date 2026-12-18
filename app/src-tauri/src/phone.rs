@@ -136,7 +136,29 @@ pub fn tick(store: &Store, now: NaiveDateTime) -> Result<Tick> {
         }
     }
 
-    Ok(Tick { card: card(&blocks, m), alerts, next_wake_ms: next_wake(&blocks, &settings, now) })
+    // Task step reminders, from the start of `from` to the end of `m`.
+    if from <= m && !settings.is_quiet(m) {
+        let midnight = today.and_hms_opt(0, 0, 0).unwrap();
+        let span = |min: u16| local_ms(midnight + Duration::minutes(min as i64));
+        for r in store.task_reminders(span(from) - 1, span(m) + 59_999)? {
+            alerts.push(Alert {
+                tag: format!("task:{}", r.step_id),
+                block_id: String::new(),
+                kind: "task",
+                title: r.title,
+                body: r.body,
+                ask: false,
+                silent: !settings.sound,
+                timeout_ms: None,
+            });
+        }
+    }
+
+    let mut next_wake_ms = next_wake(&blocks, &settings, now);
+    if let Some(at) = store.next_task_reminder(local_ms(now))? {
+        next_wake_ms = next_wake_ms.min(at);
+    }
+    Ok(Tick { card: card(&blocks, m), alerts, next_wake_ms })
 }
 
 fn card(blocks: &[DayBlock], m: u16) -> Card {

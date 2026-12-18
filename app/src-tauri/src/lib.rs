@@ -5,6 +5,8 @@
 #[cfg(target_os = "android")]
 mod android;
 pub mod phone;
+#[cfg(desktop)]
+mod player;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,7 +15,10 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use planner_core::store::weekday_num;
 use planner_core::time::minute_of;
 use planner_core::settings::{fmt_quiet_hours, parse_quiet_hours};
-use planner_core::{paths, BlockInput, DayBlock, FocusSession, Settings, Status, Store, Task, Template, TemplateBlock};
+use planner_core::{
+    paths, BlockInput, DayBlock, FocusSession, Park, Settings, Status, StepInput, StepKind, Store, Task, Template,
+    TemplateBlock,
+};
 use planner_sync::{LoginOutcome, SyncConfig};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -430,11 +435,7 @@ struct FocusChunk {
 fn focus_read(state: State<AppState>, path: String, offset: u64, len: u32) -> CmdResult<FocusChunk> {
     use base64::Engine;
     use std::io::{Read, Seek, SeekFrom};
-    let dir = std::fs::canonicalize(with_store(&state, focus_dir)?).map_err(|e| e.to_string())?;
-    let file = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-    if !file.starts_with(&dir) {
-        return Err("not in the focus folder".into());
-    }
+    let file = focus_file(&state, &path)?;
     let read = || -> std::io::Result<FocusChunk> {
         let mut f = std::fs::File::open(&file)?;
         let size = f.metadata()?.len();
@@ -444,6 +445,60 @@ fn focus_read(state: State<AppState>, path: String, offset: u64, len: u32) -> Cm
         Ok(FocusChunk { data: base64::engine::general_purpose::STANDARD.encode(&buf), size })
     };
     read().map_err(|e| format!("{path}: {e}"))
+}
+
+/// `path`, if it is inside the focus folder.
+fn focus_file(state: &State<AppState>, path: &str) -> CmdResult<std::path::PathBuf> {
+    let dir = std::fs::canonicalize(with_store(state, focus_dir)?).map_err(|e| e.to_string())?;
+    let file = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
+    if !file.starts_with(&dir) {
+        return Err("not in the focus folder".into());
+    }
+    Ok(file)
+}
+
+// Desktop playback runs natively (see player.rs); Android plays in the webview.
+
+#[cfg(desktop)]
+fn native_player(app: &tauri::AppHandle) -> &player::Player {
+    app.state::<player::Player>().inner()
+}
+
+/// Play a focus track from the start. Fails if it can't be decoded.
+#[tauri::command]
+fn player_track(app: tauri::AppHandle, state: State<AppState>, path: String) -> CmdResult<()> {
+    let file = focus_file(&state, &path)?;
+    #[cfg(desktop)]
+    return native_player(&app).track(&app, file.to_string_lossy().into_owned());
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, file);
+        Err("native player is desktop only".into())
+    }
+}
+
+/// Play endless "brown", "pink" or "white" noise.
+#[tauri::command]
+fn player_noise(app: tauri::AppHandle, kind: String) -> CmdResult<()> {
+    #[cfg(desktop)]
+    return native_player(&app).noise(&app, kind);
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, kind);
+        Err("native player is desktop only".into())
+    }
+}
+
+/// "pause", "resume" or "stop" the native player.
+#[tauri::command]
+fn player_control(app: tauri::AppHandle, action: String) -> CmdResult<()> {
+    #[cfg(desktop)]
+    return native_player(&app).control(&app, &action);
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, action);
+        Err("native player is desktop only".into())
+    }
 }
 
 // ------------------------------------------------------------------ templates
@@ -515,8 +570,8 @@ fn list_tasks(state: State<AppState>, show_done: bool) -> CmdResult<TaskList> {
 }
 
 #[tauri::command]
-fn add_task(state: State<AppState>, title: String, parent_id: Option<String>) -> CmdResult<Task> {
-    write(&state, |s| s.add_task(&title, parent_id.as_deref()))
+fn add_task(state: State<AppState>, title: String) -> CmdResult<Task> {
+    write(&state, |s| s.add_task(&title))
 }
 
 #[tauri::command]
@@ -525,13 +580,117 @@ fn update_task(state: State<AppState>, id: String, title: String, notes: Option<
 }
 
 #[tauri::command]
-fn set_task_done(state: State<AppState>, id: String, done: bool) -> CmdResult<()> {
-    write(&state, |s| s.set_task_done(&id, done))
+fn advance_task(state: State<AppState>, id: String, step: StepInput, park: Option<Park>) -> CmdResult<Task> {
+    write(&state, |s| s.advance_task(&id, &step, park.as_ref()))
+}
+
+#[tauri::command]
+fn pause_task(state: State<AppState>, id: String) -> CmdResult<()> {
+    write(&state, |s| s.pause_task(&id))
+}
+
+#[tauri::command]
+fn finish_task(state: State<AppState>, id: String) -> CmdResult<()> {
+    write(&state, |s| s.finish_task(&id))
 }
 
 #[tauri::command]
 fn delete_task(state: State<AppState>, id: String) -> CmdResult<()> {
     write(&state, |s| s.delete_task(&id))
+}
+
+#[tauri::command]
+fn update_step(
+    state: State<AppState>,
+    id: String,
+    kind: StepKind,
+    title: String,
+    note: Option<String>,
+    remind_at: Option<i64>,
+) -> CmdResult<()> {
+    write(&state, |s| s.update_step(&id, kind, &title, note.as_deref(), remind_at))
+}
+
+#[tauri::command]
+fn set_step_reminder(state: State<AppState>, id: String, remind_at: Option<i64>) -> CmdResult<()> {
+    write(&state, |s| s.set_step_reminder(&id, remind_at))
+}
+
+#[tauri::command]
+fn delete_step(state: State<AppState>, id: String) -> CmdResult<()> {
+    write(&state, |s| s.delete_step(&id))
+}
+
+/// A status update for `from..=to` (YYYY-MM-DD).
+#[tauri::command]
+fn task_report(state: State<AppState>, from: String, to: String) -> CmdResult<String> {
+    let (from, to) = (parse_date(&from)?, parse_date(&to)?);
+    with_store(&state, |s| planner_core::tasks::report(s, from, to, chrono::Utc::now().timestamp_millis()))
+}
+
+/// Hand text to WhatsApp: the share sheet on Android, WhatsApp (web or
+/// desktop) through the browser elsewhere.
+#[tauri::command]
+fn share_text(text: String) -> CmdResult<()> {
+    #[cfg(target_os = "android")]
+    return android::share(&text).map_err(|e| format!("{e:#}"));
+    #[cfg(not(target_os = "android"))]
+    {
+        let enc: String = text
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        std::process::Command::new("xdg-open")
+            .arg(format!("https://wa.me/?text={enc}"))
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("couldn't open the browser: {e}"))
+    }
+}
+
+// ---- Updates ---------------------------------------------------------------
+
+/// This build's version (from the workspace Cargo.toml).
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Android: download the release APK at `url` and open the installer.
+#[tauri::command]
+fn install_update(url: String) -> CmdResult<()> {
+    if !url.starts_with("https://github.com/mengstabketemaw/timlo/releases/download/") {
+        return Err("updates only come from timlo's GitHub releases".into());
+    }
+    #[cfg(target_os = "android")]
+    return android::install_update(&url).map_err(|e| format!("{e:#}"));
+    #[cfg(not(target_os = "android"))]
+    Err("in-app updates are for the phone; on the desktop, pull and rebuild".into())
+}
+
+#[derive(Serialize)]
+struct UpdateState {
+    /// idle | downloading | permission | installing | failed
+    phase: String,
+    percent: u8,
+    error: String,
+}
+
+#[tauri::command]
+fn update_state() -> CmdResult<UpdateState> {
+    #[cfg(target_os = "android")]
+    let raw = android::update_state().map_err(|e| format!("{e:#}"))?;
+    #[cfg(not(target_os = "android"))]
+    let raw = String::from("idle|0|");
+    let mut it = raw.splitn(3, '|');
+    Ok(UpdateState {
+        phase: it.next().unwrap_or("idle").to_string(),
+        percent: it.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+        error: it.next().unwrap_or("").to_string(),
+    })
 }
 
 // ---- Settings ------------------------------------------------------------
@@ -734,6 +893,8 @@ pub fn run() {
             let store = Store::open(&paths::db_path())?;
             app.manage(AppState(Mutex::new(store)));
             #[cfg(desktop)]
+            app.manage(player::Player::new());
+            #[cfg(desktop)]
             if let Some(action) = action_from_args(&std::env::args().collect::<Vec<_>>()) {
                 set_launch_action(action);
             }
@@ -756,6 +917,9 @@ pub fn run() {
             take_launch_action,
             focus_tracks,
             focus_read,
+            player_track,
+            player_noise,
+            player_control,
             list_templates,
             create_template,
             rename_template,
@@ -767,8 +931,18 @@ pub fn run() {
             list_tasks,
             add_task,
             update_task,
-            set_task_done,
+            advance_task,
+            pause_task,
+            finish_task,
             delete_task,
+            update_step,
+            set_step_reminder,
+            delete_step,
+            task_report,
+            share_text,
+            app_version,
+            install_update,
+            update_state,
             get_settings,
             save_settings,
             sync_status,

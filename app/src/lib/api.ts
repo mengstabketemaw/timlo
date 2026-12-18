@@ -133,16 +133,44 @@ export interface SyncInfo {
   default_key: string
 }
 
+export type Stage = 'backlog' | 'active' | 'waiting' | 'done'
+export type StepKind = 'work' | 'waiting' | 'testing' | 'issue'
+
+export interface Step {
+  id: string
+  task_id: string
+  kind: StepKind
+  title: string
+  note: string | null
+  /** Unix ms. */
+  started_at: number
+  /** Unix ms; null while it is the current step. */
+  ended_at: number | null
+  /** Unix ms. */
+  remind_at: number | null
+}
+
 export interface Task {
   id: string
-  parent_id: string | null
   title: string
   notes: string | null
-  done: boolean
+  stage: Stage
   done_at: number | null
   created_at: number
-  subtasks: Task[]
+  updated_at: number
+  /** The journey, oldest first. */
+  steps: Step[]
 }
+
+export interface StepIn {
+  kind: StepKind
+  title: string
+  note: string | null
+  remind_at: number | null
+}
+
+/** What happens to the active task when another becomes active. */
+export type Park = { to: 'backlog' } | { to: 'waiting'; title: string; remind_at: number | null }
 
 export const api = {
   day: (date?: string | null) => invoke<Day>('get_day', { date: date ?? null }),
@@ -159,6 +187,10 @@ export const api = {
   moveBlock: (id: string, to: string) => invoke<DayBlock>('move_block', { id, to }),
   takeLaunchAction: () => invoke<string | null>('take_launch_action'),
   focusTracks: () => invoke<FocusTracks>('focus_tracks'),
+  /** Desktop only: native playback (WebKitGTK's Web Audio drops out). */
+  playerTrack: (path: string) => invoke<void>('player_track', { path }),
+  playerNoise: (kind: string) => invoke<void>('player_noise', { kind }),
+  playerControl: (action: 'pause' | 'resume' | 'stop') => invoke<void>('player_control', { action }),
   focusRead: (path: string, offset: number, len: number) =>
     invoke<{ data: string; size: number }>('focus_read', { path, offset, len }),
   templates: () => invoke<Template[]>('list_templates'),
@@ -170,10 +202,21 @@ export const api = {
   week: () => invoke<(string | null)[]>('get_week'),
   setWeek: (weekday: number, templateId: string | null) => invoke<void>('set_week', { weekday, templateId }),
   tasks: (showDone: boolean) => invoke<{ tasks: Task[]; done_count: number }>('list_tasks', { showDone }),
-  addTask: (title: string, parentId: string | null = null) => invoke<Task>('add_task', { title, parentId }),
+  addTask: (title: string) => invoke<Task>('add_task', { title }),
   updateTask: (id: string, title: string, notes: string | null) => invoke<void>('update_task', { id, title, notes }),
-  setTaskDone: (id: string, done: boolean) => invoke<void>('set_task_done', { id, done }),
+  advanceTask: (id: string, step: StepIn, park: Park | null = null) => invoke<Task>('advance_task', { id, step, park }),
+  pauseTask: (id: string) => invoke<void>('pause_task', { id }),
+  finishTask: (id: string) => invoke<void>('finish_task', { id }),
   deleteTask: (id: string) => invoke<void>('delete_task', { id }),
+  updateStep: (id: string, kind: StepKind, title: string, note: string | null, remindAt: number | null) =>
+    invoke<void>('update_step', { id, kind, title, note, remindAt }),
+  setStepReminder: (id: string, remindAt: number | null) => invoke<void>('set_step_reminder', { id, remindAt }),
+  deleteStep: (id: string) => invoke<void>('delete_step', { id }),
+  taskReport: (from: string, to: string) => invoke<string>('task_report', { from, to }),
+  shareText: (text: string) => invoke<void>('share_text', { text }),
+  appVersion: () => invoke<string>('app_version'),
+  installUpdate: (url: string) => invoke<void>('install_update', { url }),
+  updateState: () => invoke<{ phase: string; percent: number; error: string }>('update_state'),
   settings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
   syncStatus: () => invoke<SyncInfo>('sync_status'),

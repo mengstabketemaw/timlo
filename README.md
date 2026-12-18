@@ -61,9 +61,21 @@ also hides when you click elsewhere (turn that off in Settings → Window). It
 hides rather than quits, so it reopens instantly. To get a floating popup at the top centre under Waybar instead of a tiled window,
 add the rules in `contrib/hyprland.conf`. For development: `cd app && npx tauri dev`.
 
-The Tasks tab is a synced scratch book: a task has a title, free-form
-details and a checklist of steps. Ticking a task hides it; "Show done"
-brings finished ones back (remembered per device).
+The Tasks tab tracks work through **Backlog → Active → Waiting → Done**.
+Each task has a journey of steps (Coding → Waiting for deployment →
+Testing → Bug found → …), and each step is one of four kinds: Work,
+Waiting, Testing or Issue. The kind of the current step sets the stage: a
+Waiting step puts the task in Waiting, and any other kind makes it Active.
+Only one task is active at a time. Starting another asks whether the
+current one goes back to the backlog or waits on something. The current
+step can carry a reminder ("follow up in 2 days"), which fires on the
+desktop and on the phone. **Update** builds a status report for today,
+yesterday or the last 7 days, to copy or send to WhatsApp (the share sheet
+on Android). `plannerd report [--week]` prints the same text.
+
+Steps sync through a new `task_steps` table: re-run `supabase/schema.sql`
+after updating, or sync stops with an error. The old checklist subtasks
+were dropped.
 
 The Settings screen sets reminder timing, sound and quiet hours, and is
 where you log in to sync without a terminal (the phone uses it too).
@@ -78,10 +90,24 @@ Add `"custom/planner"` to a module list and paste the block from
 
 ```sh
 source scripts/android-env.sh                 # JDK 21, SDK and NDK under $HOME
-cd app && npm run android:build               # → gen/android/app/build/outputs/apk/universal/release/
-npx tauri android build --debug --apk --target aarch64     # quicker debug build for a phone
-adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+scripts/phone-install.sh                      # signed release build → phone over USB
+scripts/release.sh 0.2.0                      # bump, build, tag, push, publish on GitHub
 ```
+
+Release builds are signed with `~/.config/timlo/android-release.jks`. The
+password is in `app/src-tauri/gen/android/keystore.properties`, which git
+ignores. **Back up both.** An APK signed with any other key can't update
+the installed app.
+
+`release.sh` publishes the APK on GitHub Releases. The phone checks for a
+newer release on launch, and again when you return to the app after a few
+hours. When there's one, it shows a banner; you can also use Settings →
+About → Check for updates. **Update** downloads the APK and opens Android's
+installer. The first time, Android asks you to allow installs from timlo.
+
+Debug builds are signed with a different key, so they can't be installed
+over a release build. To switch from one to the other, uninstall the app
+first, then log in to sync again.
 
 On first start the app asks for notification permission and starts its
 service. What runs on the phone:

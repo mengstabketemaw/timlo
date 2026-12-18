@@ -3,6 +3,11 @@
   import Templates from './Templates.svelte'
   import Week from './Week.svelte'
   import { loadTracks } from './focus.svelte'
+  import { update, checkForUpdate, installUpdate, isAndroid } from './update.svelte'
+
+  $effect(() => {
+    if (!update.current) api.appVersion().then((v) => (update.current = v)).catch(() => {})
+  })
 
   type Section = 'templates' | 'week' | 'general'
   let section = $state<Section>('templates')
@@ -180,6 +185,26 @@
   {/if}
   {#if syncMsg}<p class="small">{syncMsg}</p>{/if}
   {#if syncErr}<p class="error">{syncErr}</p>{/if}
+</div>
+
+<h2>About</h2>
+<div class="card form">
+  <p>timlo {update.current || '…'}</p>
+  {#if isAndroid}
+    <p class="muted small">
+      {#if update.checking}Checking GitHub…
+      {:else if update.url}Version {update.latest} is available.
+      {:else if update.checkedAt}Up to date{update.latest ? ` (latest release ${update.latest})` : ''}.
+      {/if}
+    </p>
+    <div class="row">
+      {#if update.url}<button class="primary" onclick={installUpdate}>Update to {update.latest}</button>{/if}
+      <button disabled={update.checking} onclick={() => checkForUpdate(true)}>Check for updates</button>
+    </div>
+    {#if update.error}<p class="error">{update.error}</p>{/if}
+  {:else}
+    <p class="muted small">On the desktop, update by pulling and rebuilding (see the README).</p>
+  {/if}
 </div>
 {/if}
 

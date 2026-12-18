@@ -91,6 +91,19 @@ CREATE TABLE IF NOT EXISTS tasks (
     deleted     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks (parent_id);
+CREATE TABLE IF NOT EXISTS task_steps (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL,
+    kind        TEXT NOT NULL,         -- work | waiting | testing | issue
+    title       TEXT NOT NULL,
+    note        TEXT,
+    started_at  INTEGER NOT NULL,      -- unix ms
+    ended_at    INTEGER,               -- unix ms; NULL = the task's current step
+    remind_at   INTEGER,               -- unix ms
+    updated_at  INTEGER NOT NULL,
+    deleted     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS task_steps_task ON task_steps (task_id);
 CREATE TABLE IF NOT EXISTS focus_sessions (
     id          TEXT PRIMARY KEY,
     date        TEXT NOT NULL,         -- local YYYY-MM-DD the session started on
@@ -233,7 +246,9 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA).context("creating schema")?;
         conn.execute_batch(&crate::sync::schema_sql()).context("creating sync tables")?;
-        Ok(Self { conn })
+        let store = Self { conn };
+        store.drop_subtasks()?;
+        Ok(store)
     }
 
     /// Run `f` in one transaction. Methods ending in `_in` and the plain

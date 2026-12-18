@@ -89,6 +89,12 @@ enum Cmd {
     Sync,
     /// Show sync account and progress
     SyncStatus,
+    /// Print a task status update (WhatsApp-friendly text)
+    Report {
+        /// Cover the last 7 days instead of today
+        #[arg(long)]
+        week: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -118,6 +124,13 @@ fn main() -> Result<()> {
         Cmd::Logout => sync_cmd::logout(),
         Cmd::Sync => sync_cmd::sync_now(&open()?),
         Cmd::SyncStatus => sync_cmd::status(&open()?),
+        Cmd::Report { week } => {
+            let today = chrono::Local::now().date_naive();
+            let from = if week { today - chrono::Duration::days(6) } else { today };
+            let now = chrono::Utc::now().timestamp_millis();
+            println!("{}", planner_core::tasks::report(&open()?, from, today, now)?);
+            Ok(())
+        }
     }
 }
 

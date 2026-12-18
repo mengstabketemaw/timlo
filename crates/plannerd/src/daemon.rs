@@ -14,7 +14,7 @@ use std::{fs, thread};
 use anyhow::{bail, Context, Result};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use planner_core::time::minute_of;
-use planner_core::{reminders, Settings, Status, Store};
+use planner_core::{reminders, tasks, Settings, Status, Store};
 use planner_sync::config::session_path;
 use planner_sync::SyncEvent;
 
@@ -143,6 +143,12 @@ fn tick(
             }
             if let Some((title, body)) = recap_due(store, today, from, m)? {
                 notify::plain(&title, &body);
+            }
+            // Task step reminders ("Follow up: … waiting for deployment").
+            let midnight = today.and_hms_opt(0, 0, 0).unwrap();
+            let span = |min: u16| tasks::local_ms(midnight + chrono::Duration::minutes(min as i64));
+            for r in store.task_reminders(span(from) - 1, span(m) + 59_999)? {
+                notify::plain(&r.title, &r.body);
             }
         }
     }

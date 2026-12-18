@@ -109,6 +109,23 @@ create table if not exists public.tasks (
   primary key (user_id, id)
 );
 
+-- A task's journey ("Coding" → "Waiting for deployment" → "Testing" …).
+create table if not exists public.task_steps (
+  user_id    uuid    not null default auth.uid() references auth.users on delete cascade,
+  id         text    not null,
+  task_id    text    not null,
+  kind       text    not null,
+  title      text    not null,
+  note       text,
+  started_at bigint  not null,
+  ended_at   bigint,
+  remind_at  bigint,
+  updated_at bigint  not null,
+  deleted    integer not null default 0,
+  synced_at  timestamptz not null default clock_timestamp(),
+  primary key (user_id, id)
+);
+
 create table if not exists public.focus_sessions (
   user_id     uuid    not null default auth.uid() references auth.users on delete cascade,
   id          text    not null,
@@ -126,7 +143,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['templates', 'template_blocks', 'week_assignment', 'days', 'day_blocks', 'settings', 'tasks', 'focus_sessions']
+  foreach t in array array['templates', 'template_blocks', 'week_assignment', 'days', 'day_blocks', 'settings', 'tasks', 'task_steps', 'focus_sessions']
   loop
     execute format('create index if not exists %I on public.%I (user_id, synced_at)', t || '_synced', t);
     execute format('alter table public.%I enable row level security', t);

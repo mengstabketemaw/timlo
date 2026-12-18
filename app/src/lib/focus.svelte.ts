@@ -1,12 +1,14 @@
 // Focus player. Lives at module level so the sound keeps playing while you
 // switch to other tabs.
 //
-// Everything is played from memory through Web Audio: music files are
-// decoded whole (streaming them through an <audio> element on Linux,
-// WebKitGTK, made playback skip ahead), and the coloured noises are
-// generated here. Pausing suspends the AudioContext, which freezes the
-// sound exactly in place.
+// On the desktop the sound is played natively by the app (player.rs):
+// WebKitGTK's Web Audio drops out and its <audio> streaming skips ahead.
+// On Android the webview is fine, so it plays from memory through Web
+// Audio: music files are decoded whole and the coloured noises are
+// generated here. Pausing suspends the AudioContext (or the native player),
+// which freezes the sound exactly in place.
 
+import { listen } from '@tauri-apps/api/event'
 import { api, errText, isoDate } from './api'
 
 export type Sound = 'music' | 'brown' | 'pink' | 'white'
@@ -41,11 +43,24 @@ export const focus = $state({
   sessionMin: 0,
 })
 
-const CANT_DECODE =
-  "none of the files could be played. On Linux the app needs GStreamer's plugins for that: gst-plugins-base, gst-plugins-good and gst-libav"
+const CANT_DECODE = 'none of the files could be played'
+
+const NATIVE = !/Android/i.test(navigator.userAgent)
 
 let ctx: AudioContext | null = null
 let source: AudioBufferSourceNode | null = null
+/** Native player: something is loaded (playing or paused mid-sound). */
+let nativeLoaded = false
+
+if (NATIVE) {
+  void listen<string>('player-ended', (e) => {
+    // Only the track we think is playing moves on.
+    if (nativeLoaded && e.payload === focus.track) {
+      nativeLoaded = false
+      void nextTrack()
+    }
+  })
+}
 let history: string[] = []
 let endTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -87,8 +102,13 @@ export async function setSound(s: Sound) {
   if (s === focus.sound) return
   focus.sound = s
   store('timlo.focus.sound', s)
-  if (focus.playing) await startSound()
-  else stopSource()
+  if (!focus.playing) return stopSource()
+  try {
+    await startSound()
+  } catch (e) {
+    focus.problem = errText(e)
+    stopPlaying()
+  }
 }
 
 export async function loadTracks() {
@@ -119,6 +139,11 @@ function pick(): string {
 }
 
 function stopSource() {
+  if (NATIVE) {
+    if (nativeLoaded) void api.playerControl('stop').catch(() => {})
+    nativeLoaded = false
+    return
+  }
   const s = source
   source = null
   if (s) {
@@ -150,10 +175,29 @@ function startBuffer(buffer: AudioBuffer, loop: boolean) {
 }
 
 async function playTrack(path: string): Promise<void> {
-  const c = audioCtx()
   focus.track = path
   history.push(path)
   if (history.length > 50) history = history.slice(-50)
+  if (NATIVE) {
+    // Set first, so a stop or pause sent while it loads follows it.
+    nativeLoaded = true
+    try {
+      await api.playerTrack(path)
+    } catch (e) {
+      focus.tracks = focus.tracks.filter((t) => t !== path)
+      if (!focus.tracks.length) {
+        // Say why: it may be the audio output rather than the files.
+        nativeLoaded = false
+        throw new Error(`${CANT_DECODE} (${errText(e)})`)
+      }
+      return playTrack(pick())
+    }
+    // A newer sound chosen while loading has already replaced it (the player
+    // takes commands in order). Paused while loading: hold it at the start.
+    if (focus.track === path && focus.sound === 'music' && !focus.playing) await api.playerControl('pause')
+    return
+  }
+  const c = audioCtx()
   let buffer: AudioBuffer
   try {
     buffer = await c.decodeAudioData(await (await readTrack(path)).arrayBuffer())
@@ -235,6 +279,20 @@ function noise(kind: Sound): AudioBuffer {
   return buf
 }
 
+async function startNoise(kind: Sound) {
+  if (NATIVE) {
+    nativeLoaded = true
+    try {
+      await api.playerNoise(kind)
+    } catch (e) {
+      nativeLoaded = false
+      throw e
+    }
+    return
+  }
+  startBuffer(noise(kind), true)
+}
+
 /** Start whatever `focus.sound` says, replacing what's playing. */
 async function startSound() {
   if (focus.sound === 'music') {
@@ -242,13 +300,13 @@ async function startSound() {
     if (!focus.tracks.length) {
       // No music: fall back to brown noise rather than silence.
       focus.track = ''
-      startBuffer(noise('brown'), true)
+      await startNoise('brown')
       return
     }
     await playTrack(pick())
   } else {
     focus.track = ''
-    startBuffer(noise(focus.sound), true)
+    await startNoise(focus.sound)
   }
 }
 
@@ -322,7 +380,6 @@ function startClock(ms: number) {
 // ---- Controls ---------------------------------------------------------------
 
 export async function play() {
-  const c = audioCtx()
   sessionResume()
   focus.finished = false
   focus.playing = true
@@ -330,8 +387,14 @@ export async function play() {
   focus.leftWhenPaused = 0
   try {
     // Paused mid-sound: carry on exactly where it stopped.
-    if (!source) await startSound()
-    await c.resume()
+    if (NATIVE) {
+      if (!nativeLoaded) await startSound()
+      else await api.playerControl('resume')
+    } else {
+      const c = audioCtx()
+      if (!source) await startSound()
+      await c.resume()
+    }
   } catch (e) {
     focus.problem = errText(e)
     stopPlaying()
@@ -343,7 +406,9 @@ function stopPlaying() {
   if (focus.playing) sessionPause()
   focus.playing = false
   focus.endsAt = 0
-  void ctx?.suspend()
+  if (NATIVE) {
+    if (nativeLoaded) void api.playerControl('pause').catch(() => {})
+  } else void ctx?.suspend()
 }
 
 export function pause() {

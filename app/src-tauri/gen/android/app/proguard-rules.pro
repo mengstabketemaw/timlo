@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Rust calls into these over JNI (Core.onNativeChange, Core.share,
+# Core.installUpdate, …) and the manifest names the rest: keep them as written.
+-keep class dev.timlo.planner.** { *; }

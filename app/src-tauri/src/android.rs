@@ -83,6 +83,48 @@ fn notify_kotlin() {
     }
 }
 
+/// Open the Android share sheet with `text` (WhatsApp, Telegram, …).
+pub fn share(text: &str) -> anyhow::Result<()> {
+    let (vm, class) = CALLBACK.get().ok_or_else(|| anyhow::anyhow!("Android side not ready"))?;
+    let mut env = vm.attach_current_thread()?;
+    let class: &JClass = class.as_obj().into();
+    let s = env.new_string(text)?;
+    if env.call_static_method(class, "share", "(Ljava/lang/String;)V", &[(&s).into()]).is_err() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+        anyhow::bail!("couldn't open the share sheet");
+    }
+    Ok(())
+}
+
+/// Download the update APK at `url` and open the installer.
+pub fn install_update(url: &str) -> anyhow::Result<()> {
+    let (vm, class) = CALLBACK.get().ok_or_else(|| anyhow::anyhow!("Android side not ready"))?;
+    let mut env = vm.attach_current_thread()?;
+    let class: &JClass = class.as_obj().into();
+    let s = env.new_string(url)?;
+    if env.call_static_method(class, "installUpdate", "(Ljava/lang/String;)V", &[(&s).into()]).is_err() {
+        let _ = env.exception_clear();
+        anyhow::bail!("couldn't start the update");
+    }
+    Ok(())
+}
+
+/// `phase|percent|error` of the running update.
+pub fn update_state() -> anyhow::Result<String> {
+    let (vm, class) = CALLBACK.get().ok_or_else(|| anyhow::anyhow!("Android side not ready"))?;
+    let mut env = vm.attach_current_thread()?;
+    let class: &JClass = class.as_obj().into();
+    let v = match env.call_static_method(class, "updateState", "()Ljava/lang/String;", &[]) {
+        Ok(v) => v.l()?,
+        Err(_) => {
+            let _ = env.exception_clear();
+            anyhow::bail!("couldn't read the update state");
+        }
+    };
+    Ok(env.get_string(&JString::from(v))?.into())
+}
+
 fn jstr(env: &mut JNIEnv, s: &str) -> jstring {
     env.new_string(s).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }

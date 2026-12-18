@@ -39,6 +39,28 @@ object Core {
   /** Tell the UI to open a screen ("focus", "add-task"); it picks this up when it gets focus. */
   @JvmStatic external fun setLaunchAction(action: String)
 
+  /** Called by Rust: open the share sheet with a task report (WhatsApp etc.). */
+  @JvmStatic
+  fun share(text: String) {
+    val ctx = app ?: return
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+      .setType("text/plain")
+      .putExtra(android.content.Intent.EXTRA_TEXT, text)
+    val chooser = android.content.Intent.createChooser(send, "Send update")
+      .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    ctx.startActivity(chooser)
+  }
+
+  /** Called by Rust: download an update APK and open the installer. */
+  @JvmStatic
+  fun installUpdate(url: String) {
+    app?.let { Updater.start(it, url) }
+  }
+
+  /** Called by Rust: `phase|percent|error` of the running update. */
+  @JvmStatic
+  fun updateState(): String = Updater.state()
+
   /** Called by Rust (any thread) after a local change or a sync pull. */
   @JvmStatic
   fun onNativeChange() {

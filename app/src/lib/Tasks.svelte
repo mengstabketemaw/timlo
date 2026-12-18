@@ -1,8 +1,11 @@
 <script lang="ts">
   import { ui } from './ui.svelte'
   import { flip } from 'svelte/animate'
-  import { fade, slide } from 'svelte/transition'
-  import { api, errText, type Task } from './api'
+  import { fade, fly, slide } from 'svelte/transition'
+  import { api, errText, type Park, type StepIn, type Task } from './api'
+  import TaskCard from './TaskCard.svelte'
+  import TaskReport from './TaskReport.svelte'
+  import { REMIND_PRESETS, SUGGEST, current, defaultFollowUp, when } from './tasks'
 
   let { refreshKey = 0 }: { refreshKey?: number } = $props()
 
@@ -20,22 +23,23 @@
   let showDone = $state(readShowDone())
   let loaded = $state(false)
   let error = $state('')
+  let openId = $state<string | null>(null)
+  let reporting = $state(false)
+  let now = $state(Date.now())
 
   let newTitle = $state('')
   let newInput = $state<HTMLInputElement>()
 
   // Quick add (Waybar right-click, the Android widget): focus the box.
   $effect(() => {
-    if (ui.quickAdd && newInput) {
-      newInput.focus()
-    }
+    if (ui.quickAdd && newInput) newInput.focus()
   })
-  let openId = $state<string | null>(null)
-  let draft = $state({ title: '', notes: '' })
-  let newStep = $state('')
-  let confirmDelete = $state(false)
-  /** Ticked just now: shown checked for a moment before it hides. */
-  let leaving = $state(new Set<string>())
+
+  // Keep "for 2h" and overdue follow-ups fresh.
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 30_000)
+    return () => clearInterval(t)
+  })
 
   async function load() {
     try {
@@ -44,6 +48,7 @@
       doneCount = r.done_count
       loaded = true
       error = ''
+      now = Date.now()
       if (openId && !tasks.some((t) => t.id === openId)) openId = null
     } catch (e) {
       error = errText(e)
@@ -55,15 +60,6 @@
     showDone
     load()
   })
-
-  async function run(action: () => Promise<unknown>) {
-    try {
-      await action()
-      await load()
-    } catch (e) {
-      error = errText(e)
-    }
-  }
 
   function toggleShowDone() {
     showDone = !showDone
@@ -77,187 +73,210 @@
     const title = newTitle.trim()
     if (!title) return
     newTitle = ''
-    await run(() => api.addTask(title))
-  }
-
-  async function toggleDone(t: Task) {
-    const done = !t.done
     try {
-      await api.setTaskDone(t.id, done)
-    } catch (e) {
-      error = errText(e)
-      return
-    }
-    if (done && !showDone) {
-      // Let the tick show, then let it slide away.
-      leaving = new Set(leaving).add(t.id)
-      if (openId === t.id) openId = null
-      setTimeout(async () => {
-        await load()
-        leaving.delete(t.id)
-        leaving = new Set(leaving)
-      }, 450)
-    } else {
+      await api.addTask(title)
       await load()
+    } catch (err) {
+      error = errText(err)
     }
   }
 
-  async function open(t: Task) {
-    if (openId === t.id) {
-      await saveDraft()
-      openId = null
-      return
+  const active = $derived(tasks.find((t) => t.stage === 'active'))
+  const waiting = $derived(tasks.filter((t) => t.stage === 'waiting'))
+  const backlog = $derived(tasks.filter((t) => t.stage === 'backlog'))
+  const done = $derived(tasks.filter((t) => t.stage === 'done'))
+  const followUps = $derived(waiting.filter((t) => (current(t)?.remind_at ?? Infinity) <= now).length)
+
+  // ---- one active task: ask what happens to the current one --------------
+  let parking = $state<{ other: Task; resolve: (p: Park | null) => void } | null>(null)
+  let parkTitle = $state('')
+  let parkRemind = $state<number | null>(null)
+
+  function askPark(other: Task): Promise<Park | null> {
+    parkTitle = ''
+    parkRemind = defaultFollowUp()
+    return new Promise((resolve) => (parking = { other, resolve }))
+  }
+  function answerPark(p: Park | null) {
+    parking?.resolve(p)
+    parking = null
+  }
+
+  async function advance(t: Task, step: StepIn): Promise<boolean> {
+    let park: Park | null = null
+    if (step.kind !== 'waiting' && active && active.id !== t.id) {
+      park = await askPark(active)
+      if (!park) return false
     }
-    await saveDraft()
-    openId = t.id
-    draft = { title: t.title, notes: t.notes ?? '' }
-    newStep = ''
-    confirmDelete = false
-  }
-
-  let saveTimer: ReturnType<typeof setTimeout> | undefined
-  function queueSave() {
-    clearTimeout(saveTimer)
-    saveTimer = setTimeout(saveDraft, 700)
-  }
-
-  async function saveDraft() {
-    clearTimeout(saveTimer)
-    const t = tasks.find((x) => x.id === openId)
-    if (!t || !draft.title.trim()) return
-    if (draft.title.trim() === t.title && (draft.notes.trim() || null) === (t.notes?.trim() || null)) return
     try {
-      await api.updateTask(t.id, draft.title, draft.notes || null)
-      t.title = draft.title.trim()
-      t.notes = draft.notes.trim() ? draft.notes : null
+      await api.advanceTask(t.id, step, park)
+      openId = t.id
+      await load()
+      return true
     } catch (e) {
       error = errText(e)
+      return false
     }
   }
-
-  async function addStep(e: SubmitEvent, t: Task) {
-    e.preventDefault()
-    const title = newStep.trim()
-    if (!title) return
-    newStep = ''
-    await run(() => api.addTask(title, t.id))
-  }
-
-  function renameStep(s: Task, value: string) {
-    if (value.trim() && value.trim() !== s.title) run(() => api.updateTask(s.id, value, null))
-  }
-
-  function autosize(el: HTMLTextAreaElement) {
-    const fit = () => {
-      el.style.height = 'auto'
-      el.style.height = `${el.scrollHeight + 2}px`
-    }
-    fit()
-    el.addEventListener('input', fit)
-    return { destroy: () => el.removeEventListener('input', fit) }
-  }
-
-  function added(ms: number): string {
-    return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
-  }
-
-  const openCount = $derived(tasks.filter((t) => !t.done).length)
 </script>
 
-{#if error}<p class="error">{error}</p>{/if}
+{#if error}<p class="error" transition:slide={{ duration: 120 }}>{error}</p>{/if}
 
 <header class="head">
   <div>
     <h2>Tasks</h2>
     <p class="muted">
-      {openCount} open{doneCount ? ` · ${doneCount} done` : ''}
+      {active ? '1 active' : 'Nothing active'} · {waiting.length} waiting · {backlog.length} in backlog{followUps
+        ? ` · ${followUps} to follow up`
+        : ''}
     </p>
   </div>
-  <button class="toggle" class:on={showDone} onclick={toggleShowDone} aria-pressed={showDone}>
-    {showDone ? 'Hide done' : 'Show done'}
+  <button class="report" onclick={() => (reporting = true)}>
+    <span aria-hidden="true">📣</span> Update
   </button>
 </header>
 
 <form class="add" onsubmit={add}>
   <span class="plus" aria-hidden="true">+</span>
-  <input bind:this={newInput} bind:value={newTitle} placeholder="Add a task…" aria-label="New task" enterkeyhint="done" />
+  <input bind:this={newInput} bind:value={newTitle} placeholder="Add to backlog…" aria-label="New task" enterkeyhint="done" />
 </form>
 
-{#if loaded && tasks.length === 0}
+{#if loaded && !tasks.length}
   <div class="empty muted">
     {#if doneCount && !showDone}
       All clear. {doneCount} done task{doneCount === 1 ? '' : 's'} hidden.
     {:else}
-      Nothing here yet. Jot down whatever's on your mind.
+      Nothing here yet. Add what you're working on, then press <b>Start</b>.
     {/if}
   </div>
 {/if}
 
-<ul class="tasks">
-  {#each tasks as t (t.id)}
-    {@const isDone = t.done || leaving.has(t.id)}
-    {@const stepsDone = t.subtasks.filter((s) => s.done).length}
-    <li class="task" class:done={isDone} class:open={openId === t.id} animate:flip={{ duration: 200 }} out:slide={{ duration: 200 }}>
-      <div class="line">
-        <button class="check" class:on={isDone} onclick={() => toggleDone(t)} aria-label={isDone ? 'Mark not done' : 'Mark done'}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-        </button>
-        <button class="summary" onclick={() => open(t)} aria-expanded={openId === t.id}>
-          <span class="title">{t.title}</span>
-          <span class="meta">
-            {#if t.subtasks.length}<span class="pill" class:complete={stepsDone === t.subtasks.length}>{stepsDone}/{t.subtasks.length}</span>{/if}
-            {#if t.notes}<span class="notes-mark" title="Has details">¶</span>{/if}
-            <span class="chev" aria-hidden="true">›</span>
-          </span>
-        </button>
+{#snippet card(t: Task)}
+  <TaskCard
+    task={t}
+    open={openId === t.id}
+    {now}
+    onToggle={(o) => (openId = o ? t.id : null)}
+    onChanged={load}
+    onError={(m) => (error = m)}
+    {advance}
+  />
+{/snippet}
+
+{#if active}
+  <section class="lane">
+    {#key active.id}
+      <div in:fly={{ y: 10, duration: 220 }}>{@render card(active)}</div>
+    {/key}
+  </section>
+{:else if loaded && tasks.length}
+  <div class="idle muted" transition:fade={{ duration: 120 }}>Nothing in progress. Start something from the backlog.</div>
+{/if}
+
+{#if waiting.length}
+  <section class="lane">
+    <h3 class="lane-head"><span class="swatch waiting"></span>Waiting <span class="count">{waiting.length}</span></h3>
+    <div class="list">
+      {#each waiting as t (t.id)}
+        <div animate:flip={{ duration: 200 }} transition:slide={{ duration: 180 }}>{@render card(t)}</div>
+      {/each}
+    </div>
+  </section>
+{/if}
+
+{#if backlog.length}
+  <section class="lane">
+    <h3 class="lane-head"><span class="swatch backlog"></span>Backlog <span class="count">{backlog.length}</span></h3>
+    <div class="list">
+      {#each backlog as t (t.id)}
+        <div animate:flip={{ duration: 200 }} transition:slide={{ duration: 180 }}>{@render card(t)}</div>
+      {/each}
+    </div>
+  </section>
+{/if}
+
+{#if doneCount}
+  <section class="lane">
+    <button class="lane-head toggle" onclick={toggleShowDone} aria-expanded={showDone}>
+      <span class="swatch done"></span>Done <span class="count">{doneCount}</span>
+      <span class="chev" class:on={showDone} aria-hidden="true">›</span>
+    </button>
+    {#if showDone}
+      <div class="list" transition:slide={{ duration: 180 }}>
+        {#each done as t (t.id)}
+          <div animate:flip={{ duration: 200 }}>{@render card(t)}</div>
+        {/each}
       </div>
+    {/if}
+  </section>
+{/if}
 
-      {#if openId === t.id}
-        <div class="detail" transition:slide={{ duration: 160 }}>
-          <input class="title-edit" bind:value={draft.title} oninput={queueSave} onblur={saveDraft} aria-label="Title" />
-          <textarea
-            use:autosize
-            bind:value={draft.notes}
-            oninput={queueSave}
-            onblur={saveDraft}
-            placeholder="Details, links, ideas…"
-            rows="3"
-            aria-label="Details"
-          ></textarea>
+{#if reporting}<TaskReport onClose={() => (reporting = false)} />{/if}
 
-          <div class="steps">
-            {#each t.subtasks as s (s.id)}
-              <div class="step" class:done={s.done} transition:fade={{ duration: 120 }}>
-                <button class="check small" class:on={s.done} onclick={() => run(() => api.setTaskDone(s.id, !s.done))} aria-label={s.done ? 'Mark step not done' : 'Mark step done'}>
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-                </button>
-                <input class="step-title" value={s.title} onchange={(e) => renameStep(s, e.currentTarget.value)} aria-label="Step" />
-                <button class="ghost remove" onclick={() => run(() => api.deleteTask(s.id))} aria-label="Remove step">✕</button>
-              </div>
-            {/each}
-            <form class="step add-step" onsubmit={(e) => addStep(e, t)}>
-              <span class="plus small" aria-hidden="true">+</span>
-              <input class="step-title" bind:value={newStep} placeholder="Add a step" aria-label="New step" enterkeyhint="done" />
-            </form>
-          </div>
+{#if parking}
+  {@const cur = current(parking.other)}
+  <div class="scrim" transition:fade={{ duration: 120 }} onclick={() => answerPark(null)} role="presentation"></div>
+  <div class="center">
+  <div class="dialog card" role="dialog" aria-modal="true" aria-label="Switch task" transition:fly={{ y: 20, duration: 180 }}>
+    <h3>“{parking.other.title}” is in progress</h3>
+    <p class="muted">
+      You work on one thing at a time{cur ? ` (it's on “${cur.title}”)` : ''}. What happens to it?
+    </p>
 
-          <div class="foot">
-            <span class="muted">Added {added(t.created_at)}{t.done && t.done_at ? ` · done ${added(t.done_at)}` : ''}</span>
-            <span class="spacer"></span>
-            {#if confirmDelete}
-              <button class="danger" onclick={() => run(() => api.deleteTask(t.id))}>Delete task</button>
-              <button onclick={() => (confirmDelete = false)}>Keep</button>
-            {:else}
-              <button class="ghost danger" onclick={() => (confirmDelete = true)}>Delete</button>
-            {/if}
-          </div>
-        </div>
-      {/if}
-    </li>
-  {/each}
-</ul>
+    <div class="choice">
+      <strong>It's waiting on something</strong>
+      <input bind:value={parkTitle} placeholder={SUGGEST.waiting[0]} aria-label="Waiting for" />
+      <div class="chips">
+        {#each SUGGEST.waiting as s}
+          <button class="mini" class:on={parkTitle === s} onclick={() => (parkTitle = s)}>{s}</button>
+        {/each}
+      </div>
+      <div class="chips">
+        <span class="muted">Follow up:</span>
+        <button class="mini" class:on={parkRemind === null} onclick={() => (parkRemind = null)}>Never</button>
+        {#each REMIND_PRESETS as p}
+          <button class="mini" onclick={() => (parkRemind = p.at())}>{p.label}</button>
+        {/each}
+        {#if parkRemind}<span class="muted">{when(parkRemind)}</span>{/if}
+      </div>
+      <button
+        class="primary"
+        onclick={() => answerPark({ to: 'waiting', title: parkTitle.trim() || SUGGEST.waiting[0], remind_at: parkRemind })}
+        >Move to Waiting</button
+      >
+    </div>
+
+    <div class="row">
+      <button onclick={() => answerPark({ to: 'backlog' })}>Pause it (back to backlog)</button>
+      <span class="spacer"></span>
+      <button class="ghost" onclick={() => answerPark(null)}>Cancel</button>
+    </div>
+  </div>
+  </div>
+{/if}
 
 <style>
+  .center {
+    position: fixed;
+    inset: 0;
+    z-index: 11;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+  :global(:root) {
+    --k-work: var(--accent);
+    --k-waiting: #b7791f;
+    --k-testing: #7b5cc4;
+    --k-issue: var(--missed);
+  }
+  @media (prefers-color-scheme: dark) {
+    :global(:root) {
+      --k-waiting: #f0c060;
+      --k-testing: #b9a2f2;
+    }
+  }
+
   .head {
     display: flex;
     justify-content: space-between;
@@ -265,20 +284,14 @@
     gap: 1rem;
     margin-bottom: 0.75rem;
   }
-  .head h2 {
-    margin: 0;
-  }
   .head p {
     margin: 0.1rem 0 0;
-    font-size: 0.9rem;
+    font-size: 0.88rem;
   }
-  .toggle {
+  .report {
     border-radius: 999px;
-    font-size: 0.85rem;
-  }
-  .toggle.on {
-    background: var(--surface-2);
     font-weight: 600;
+    white-space: nowrap;
   }
 
   .add {
@@ -289,7 +302,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 0.35rem 0.6rem;
-    margin-bottom: 0.9rem;
+    margin-bottom: 1rem;
   }
   .add:focus-within {
     border-color: var(--accent);
@@ -301,10 +314,7 @@
     padding: 0.35rem 0;
     font-size: 1rem;
   }
-  .add input:focus,
-  .step-title:focus,
-  .title-edit:focus,
-  textarea:focus {
+  .add input:focus {
     outline: none;
   }
   .plus {
@@ -314,222 +324,123 @@
     width: 1.5rem;
     text-align: center;
   }
-  .plus.small {
-    font-size: 1.05rem;
-    width: 1.25rem;
-  }
 
-  .empty {
+  .empty,
+  .idle {
     text-align: center;
-    padding: 2rem 1rem;
+    padding: 1.5rem 1rem;
+  }
+  .idle {
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+    padding: 0.9rem;
+    margin-bottom: 1rem;
+    font-size: 0.9rem;
   }
 
-  .tasks {
-    list-style: none;
+  .lane {
+    margin-bottom: 1.1rem;
+  }
+  .lane-head {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+    margin: 0 0 0.45rem;
+    font-weight: 700;
+  }
+  .lane-head.toggle {
+    border: none;
+    background: transparent;
     padding: 0;
-    margin: 0;
+  }
+  .lane-head.toggle:hover:not(:disabled) {
+    background: transparent;
+    color: var(--text);
+  }
+  .count {
+    background: var(--surface-2);
+    border-radius: 999px;
+    padding: 0 0.45rem;
+    letter-spacing: 0;
+  }
+  .chev {
+    font-size: 1.1rem;
+    transition: transform 0.15s;
+  }
+  .chev.on {
+    transform: rotate(90deg);
+  }
+  .swatch {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 3px;
+  }
+  .swatch.waiting {
+    background: var(--k-waiting);
+  }
+  .swatch.backlog {
+    background: var(--border);
+  }
+  .swatch.done {
+    background: var(--done);
+  }
+  .list {
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
   }
-  .task {
-    background: var(--surface);
-    border: 1px solid var(--border);
+
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / 0.35);
+    z-index: 10;
+  }
+  .dialog {
+    pointer-events: auto;
+    width: min(30rem, calc(100vw - 1.5rem));
+    max-height: calc(100vh - 2rem);
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    box-shadow: 0 12px 40px rgb(0 0 0 / 0.25);
+  }
+  .dialog p {
+    margin: 0;
+    font-size: 0.9rem;
+  }
+  .choice {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.7rem;
     border-radius: var(--radius);
-    transition: border-color 0.15s, box-shadow 0.15s;
+    background: color-mix(in srgb, var(--k-waiting) 8%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--k-waiting) 35%, var(--border));
   }
-  .task.open {
-    border-color: var(--accent);
-    box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
+  .choice input {
+    padding: 0.4rem 0.55rem;
   }
-  .line {
+  .chips {
     display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
     align-items: center;
-    gap: 0.25rem;
-    padding: 0.2rem 0.4rem 0.2rem 0.55rem;
-  }
-  .summary {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-width: 0;
-    border: none;
-    background: transparent;
-    padding: 0.55rem 0.25rem;
-    text-align: left;
-  }
-  .summary:hover:not(:disabled) {
-    background: transparent;
-  }
-  .title {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    transition: color 0.2s;
-  }
-  .task.done .title {
-    color: var(--muted);
-    text-decoration: line-through;
-  }
-  .meta {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    color: var(--muted);
     font-size: 0.8rem;
   }
-  .pill {
-    background: var(--surface-2);
+  .mini {
+    font-size: 0.78rem;
+    padding: 0.1rem 0.5rem;
     border-radius: 999px;
-    padding: 0.05rem 0.45rem;
-    font-variant-numeric: tabular-nums;
   }
-  .pill.complete {
-    background: var(--done-bg);
-    color: var(--done);
-  }
-  .chev {
-    font-size: 1.2rem;
-    line-height: 1;
-    transition: transform 0.15s;
-  }
-  .task.open .chev {
-    transform: rotate(90deg);
-  }
-
-  .check {
-    flex: none;
-    width: 1.4rem;
-    height: 1.4rem;
-    padding: 0;
-    border-radius: 50%;
-    border: 2px solid var(--muted);
-    background: transparent;
-    display: grid;
-    place-items: center;
-    transition: background 0.15s, border-color 0.15s;
-  }
-  .check.small {
-    width: 1.15rem;
-    height: 1.15rem;
-    border-radius: 5px;
-  }
-  .check svg {
-    width: 70%;
-    height: 70%;
-    fill: none;
-    stroke: var(--surface);
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-dasharray: 16;
-    stroke-dashoffset: 16;
-    transition: stroke-dashoffset 0.25s ease-out;
-  }
-  .check:hover:not(:disabled) {
-    border-color: var(--done);
-    background: transparent;
-  }
-  .check.on,
-  .check.on:hover:not(:disabled) {
-    background: var(--done);
-    border-color: var(--done);
-  }
-  .check.on svg {
-    stroke-dashoffset: 0;
-  }
-
-  .detail {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 0 0.9rem 0.75rem 2.6rem;
-  }
-  .title-edit {
-    border: none;
-    border-bottom: 1px solid var(--border);
-    border-radius: 0;
-    background: transparent;
-    padding: 0.3rem 0;
-    font-size: 1.05rem;
-    font-weight: 600;
-  }
-  .title-edit:focus {
-    border-bottom-color: var(--accent);
-  }
-  textarea {
-    font: inherit;
-    color: inherit;
-    resize: none;
-    border: 1px solid transparent;
-    border-radius: 6px;
+  .mini.on {
     background: var(--surface-2);
-    padding: 0.5rem 0.6rem;
-    min-height: 4.5rem;
-    line-height: 1.5;
-  }
-  textarea:focus {
-    border-color: var(--border);
-    background: var(--surface);
-  }
-
-  .steps {
-    display: flex;
-    flex-direction: column;
-  }
-  .step {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.1rem 0;
-  }
-  .step-title {
-    flex: 1;
-    border: none;
-    background: transparent;
-    padding: 0.3rem 0;
-  }
-  .step.done .step-title {
-    color: var(--muted);
-    text-decoration: line-through;
-  }
-  .remove {
-    color: var(--muted);
-    opacity: 0;
-    padding: 0.1rem 0.4rem;
-    transition: opacity 0.15s;
-  }
-  .step:hover .remove,
-  .remove:focus-visible {
-    opacity: 1;
-  }
-  @media (hover: none) {
-    .remove {
-      opacity: 0.6;
-    }
-  }
-  .add-step {
-    color: var(--muted);
-  }
-
-  .foot {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.8rem;
-    padding-top: 0.25rem;
-    border-top: 1px solid var(--border);
-  }
-  .foot button {
-    font-size: 0.85rem;
-  }
-
-  @media (max-width: 560px) {
-    .detail {
-      padding-left: 0.9rem;
-    }
+    font-weight: 600;
+    border-color: var(--muted);
   }
 </style>
