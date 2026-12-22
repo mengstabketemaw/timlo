@@ -94,6 +94,9 @@ enum Cmd {
         /// Cover the last 7 days instead of today
         #[arg(long)]
         week: bool,
+        /// Report on private tasks instead of work tasks
+        #[arg(long)]
+        private: bool,
     },
 }
 
@@ -124,11 +127,12 @@ fn main() -> Result<()> {
         Cmd::Logout => sync_cmd::logout(),
         Cmd::Sync => sync_cmd::sync_now(&open()?),
         Cmd::SyncStatus => sync_cmd::status(&open()?),
-        Cmd::Report { week } => {
+        Cmd::Report { week, private } => {
             let today = chrono::Local::now().date_naive();
             let from = if week { today - chrono::Duration::days(6) } else { today };
             let now = chrono::Utc::now().timestamp_millis();
-            println!("{}", planner_core::tasks::report(&open()?, from, today, now)?);
+            let space = if private { planner_core::Space::Private } else { planner_core::Space::Work };
+            println!("{}", planner_core::tasks::report(&open()?, space, from, today, now)?);
             Ok(())
         }
     }

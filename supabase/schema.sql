@@ -108,6 +108,8 @@ create table if not exists public.tasks (
   synced_at  timestamptz not null default clock_timestamp(),
   primary key (user_id, id)
 );
+-- Work or private.
+alter table public.tasks add column if not exists space text not null default 'work';
 
 -- A task's journey ("Coding" → "Waiting for deployment" → "Testing" …).
 create table if not exists public.task_steps (

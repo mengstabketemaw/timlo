@@ -1,9 +1,9 @@
 <script lang="ts">
   import { fade, fly } from 'svelte/transition'
-  import { api, errText } from './api'
+  import { api, errText, type Space } from './api'
   import { dateKey } from './tasks'
 
-  let { onClose }: { onClose: () => void } = $props()
+  let { space, onClose }: { space: Space; onClose: () => void } = $props()
 
   type Span = 'today' | 'yesterday' | 'week'
   let span = $state<Span>('today')
@@ -26,7 +26,7 @@
   $effect(() => {
     const [from, to] = range(span)
     api
-      .taskReport(from, to)
+      .taskReport(from, to, space)
       .then((t) => ((text = t), (error = '')))
       .catch((e) => (error = errText(e)))
   })
@@ -66,6 +66,7 @@
   <div class="sheet card" role="dialog" aria-modal="true" aria-label="Status update" transition:fly={{ y: 24, duration: 180 }}>
   <header class="row">
     <h3>Status update</h3>
+    <span class="muted">· {space === 'work' ? 'Work' : 'Private'} tasks</span>
     <span class="spacer"></span>
     <button class="ghost" onclick={onClose} aria-label="Close">✕</button>
   </header>

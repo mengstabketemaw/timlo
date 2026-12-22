@@ -1,6 +1,6 @@
 <script lang="ts">
   import { slide, fade } from 'svelte/transition'
-  import { api, errText, type Step, type StepIn, type StepKind, type Task } from './api'
+  import { api, errText, type Space, type Step, type StepIn, type StepKind, type Task } from './api'
   import {
     KINDS,
     SUGGEST,
@@ -25,6 +25,9 @@
     onChanged,
     onError,
     advance,
+    finish,
+    reopen,
+    onMoveSpace,
   }: {
     task: Task
     open: boolean
@@ -34,6 +37,12 @@
     onError: (msg: string) => void
     /** Move the task on; asks about the active task first if needed. */
     advance: (t: Task, step: StepIn) => Promise<boolean>
+    /** Mark the whole task done. */
+    finish: (t: Task) => Promise<void>
+    /** Undo done: back to the stage it was in. */
+    reopen: (t: Task) => Promise<void>
+    /** Move it to the other space (work ↔ private). */
+    onMoveSpace: (t: Task, to: Space) => void
   } = $props()
 
   const cur = $derived(current(task))
@@ -193,11 +202,12 @@
       {#if task.stage === 'backlog'}
         <button class="primary" onclick={() => compose('work')}>Start</button>
       {:else if task.stage === 'done'}
-        <button class="ghost" onclick={() => compose(nextGuess(last))} title="Add a step to reopen it">Reopen</button>
+        <button class="ghost" onclick={() => reopen(task)} title="Not finished after all: put it back where it was">Reopen</button>
       {:else}
         <button onclick={() => compose()}>Next step</button>
-        <button class="finish" onclick={() => act(() => api.finishTask(task.id))} aria-label="Mark done" title="Done">
+        <button class="finish" onclick={() => finish(task)} title="The whole task is finished: move it to Done">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
+          Done
         </button>
       {/if}
     </div>
@@ -345,6 +355,9 @@
         {#if task.stage === 'active' || task.stage === 'waiting'}
           <button class="ghost" onclick={() => act(() => api.pauseTask(task.id))} title="Stop the current step and move it back to the backlog">To backlog</button>
         {/if}
+        <button class="ghost" onclick={() => onMoveSpace(task, task.space === 'work' ? 'private' : 'work')}>
+          Move to {task.space === 'work' ? 'Private' : 'Work'}
+        </button>
         {#if confirmDelete}
           <button class="danger" onclick={() => act(() => api.deleteTask(task.id))}>Delete task</button>
           <button onclick={() => (confirmDelete = false)}>Keep</button>
@@ -489,17 +502,20 @@
     font-size: 0.85rem;
   }
   .finish {
-    width: 2rem;
-    height: 2rem;
-    padding: 0;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
   }
-  .finish svg,
+  .finish svg {
+    width: 0.95rem;
+    height: 0.95rem;
+  }
   .bullet svg {
     width: 70%;
     height: 70%;
+  }
+  .finish svg,
+  .bullet svg {
     fill: none;
     stroke: currentColor;
     stroke-width: 2.4;

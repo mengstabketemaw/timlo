@@ -27,4 +27,4 @@ pub use focus::FocusSession;
 pub use model::{BlockInput, Day, DayBlock, Status, Template, TemplateBlock};
 pub use settings::Settings;
 pub use store::Store;
-pub use tasks::{Park, Stage, Step, StepInput, StepKind, Task};
+pub use tasks::{Park, Space, Stage, Step, StepInput, StepKind, Task};

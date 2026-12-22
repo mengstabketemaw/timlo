@@ -66,12 +66,20 @@ Each task has a journey of steps (Coding → Waiting for deployment →
 Testing → Bug found → …), and each step is one of four kinds: Work,
 Waiting, Testing or Issue. The kind of the current step sets the stage: a
 Waiting step puts the task in Waiting, and any other kind makes it Active.
-Only one task is active at a time. Starting another asks whether the
-current one goes back to the backlog or waits on something. The current
+The **Work | Private** switch at the top shows one side at a time (each
+device remembers its own); new tasks go to the side shown, and a task's
+**Move to Private/Work** button moves it across. Only one task per side is
+active at a time. Starting another asks whether the current one goes back
+to the backlog or waits on something. The current
 step can carry a reminder ("follow up in 2 days"), which fires on the
 desktop and on the phone. **Update** builds a status report for today,
 yesterday or the last 7 days, to copy or send to WhatsApp (the share sheet
-on Android). `plannerd report [--week]` prints the same text.
+on Android); it covers the side shown. `plannerd report [--week] [--private]`
+prints the same text (work tasks unless `--private`).
+
+Spaces add a `space` column to `tasks`: re-run `supabase/schema.sql` (or just
+`alter table public.tasks add column if not exists space text not null default 'work';`)
+before updating, or task changes stop syncing.
 
 Steps sync through a new `task_steps` table: re-run `supabase/schema.sql`
 after updating, or sync stops with an error. The old checklist subtasks

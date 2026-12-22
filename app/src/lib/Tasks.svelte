@@ -2,7 +2,7 @@
   import { ui } from './ui.svelte'
   import { flip } from 'svelte/animate'
   import { fade, fly, slide } from 'svelte/transition'
-  import { api, errText, type Park, type StepIn, type Task } from './api'
+  import { api, errText, type Park, type Space, type StepIn, type Task } from './api'
   import TaskCard from './TaskCard.svelte'
   import TaskReport from './TaskReport.svelte'
   import { REMIND_PRESETS, SUGGEST, current, defaultFollowUp, when } from './tasks'
@@ -16,6 +16,31 @@
     } catch {
       return false
     }
+  }
+
+  // Work or private: each device remembers which one it shows.
+  const SPACE_KEY = 'timlo.tasks.space'
+  function readSpace(): Space {
+    try {
+      return localStorage.getItem(SPACE_KEY) === 'private' ? 'private' : 'work'
+    } catch {
+      return 'work'
+    }
+  }
+  const SPACES: [Space, string][] = [
+    ['work', 'Work'],
+    ['private', 'Private'],
+  ]
+  const spaceName = (s: Space) => (s === 'work' ? 'Work' : 'Private')
+  let space = $state<Space>(readSpace())
+
+  function setSpace(s: Space) {
+    if (s === space) return
+    space = s
+    openId = null
+    try {
+      localStorage.setItem(SPACE_KEY, s)
+    } catch {}
   }
 
   let tasks = $state<Task[]>([])
@@ -43,7 +68,7 @@
 
   async function load() {
     try {
-      const r = await api.tasks(showDone)
+      const r = await api.tasks(space, showDone)
       tasks = r.tasks
       doneCount = r.done_count
       loaded = true
@@ -58,6 +83,7 @@
   $effect(() => {
     refreshKey
     showDone
+    space
     load()
   })
 
@@ -74,7 +100,7 @@
     if (!title) return
     newTitle = ''
     try {
-      await api.addTask(title)
+      await api.addTask(title, space)
       await load()
     } catch (err) {
       error = errText(err)
@@ -102,6 +128,67 @@
     parking = null
   }
 
+  // ---- a task leaves the list: say where it went, and offer a way back ---
+  let notice = $state<{ id: string; text: string; undo: () => Promise<void> } | null>(null)
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(noticeTimer))
+
+  function dismissNotice() {
+    clearTimeout(noticeTimer)
+    notice = null
+  }
+  function tell(id: string, text: string, undo: () => Promise<void>) {
+    notice = { id, text, undo }
+    clearTimeout(noticeTimer)
+    noticeTimer = setTimeout(() => (notice = null), 10_000)
+  }
+  async function undoNotice() {
+    const n = notice
+    dismissNotice()
+    await n?.undo()
+  }
+
+  async function finish(t: Task) {
+    try {
+      await api.finishTask(t.id)
+      tell(t.id, `“${t.title}” moved to Done`, () => reopen(t))
+      await load()
+    } catch (e) {
+      error = errText(e)
+    }
+  }
+
+  async function moveSpace(t: Task, to: Space) {
+    try {
+      await api.setTaskSpace(t.id, to)
+      tell(t.id, `“${t.title}” moved to ${spaceName(to)}`, () => putBack(t, t.space))
+      await load()
+    } catch (e) {
+      error = errText(e)
+    }
+  }
+  async function putBack(t: Task, to: Space) {
+    try {
+      await api.setTaskSpace(t.id, to)
+      openId = t.id
+      await load()
+    } catch (e) {
+      error = errText(e)
+    }
+  }
+
+  /** Back to the stage it was in before it was done, opened to show it. */
+  async function reopen(t: { id: string }) {
+    if (notice?.id === t.id) dismissNotice()
+    try {
+      await api.unfinishTask(t.id)
+      openId = t.id
+      await load()
+    } catch (e) {
+      error = errText(e)
+    }
+  }
+
   async function advance(t: Task, step: StepIn): Promise<boolean> {
     let park: Park | null = null
     if (step.kind !== 'waiting' && active && active.id !== t.id) {
@@ -124,7 +211,14 @@
 
 <header class="head">
   <div>
-    <h2>Tasks</h2>
+    <div class="title-row">
+      <h2>Tasks</h2>
+      <div class="spaces" role="tablist" aria-label="Work or private">
+        {#each SPACES as [id, label]}
+          <button role="tab" aria-selected={space === id} class:on={space === id} onclick={() => setSpace(id)}>{label}</button>
+        {/each}
+      </div>
+    </div>
     <p class="muted">
       {active ? '1 active' : 'Nothing active'} · {waiting.length} waiting · {backlog.length} in backlog{followUps
         ? ` · ${followUps} to follow up`
@@ -138,7 +232,7 @@
 
 <form class="add" onsubmit={add}>
   <span class="plus" aria-hidden="true">+</span>
-  <input bind:this={newInput} bind:value={newTitle} placeholder="Add to backlog…" aria-label="New task" enterkeyhint="done" />
+  <input bind:this={newInput} bind:value={newTitle} placeholder={space === 'work' ? 'Add a work task…' : 'Add a private task…'} aria-label="New task" enterkeyhint="done" />
 </form>
 
 {#if loaded && !tasks.length}
@@ -160,6 +254,9 @@
     onChanged={load}
     onError={(m) => (error = m)}
     {advance}
+    {finish}
+    onMoveSpace={moveSpace}
+    {reopen}
   />
 {/snippet}
 
@@ -211,7 +308,15 @@
   </section>
 {/if}
 
-{#if reporting}<TaskReport onClose={() => (reporting = false)} />{/if}
+{#if notice}
+  <div class="toast" role="status" transition:fly={{ y: 20, duration: 180 }}>
+    <span class="toast-text">{notice.text}</span>
+    <button onclick={undoNotice}>Undo</button>
+    <button class="ghost" onclick={dismissNotice} aria-label="Dismiss">✕</button>
+  </div>
+{/if}
+
+{#if reporting}<TaskReport {space} onClose={() => (reporting = false)} />{/if}
 
 {#if parking}
   {@const cur = current(parking.other)}
@@ -287,6 +392,34 @@
   .head p {
     margin: 0.1rem 0 0;
     font-size: 0.88rem;
+  }
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .title-row h2 {
+    margin: 0;
+  }
+  .spaces {
+    display: flex;
+    background: var(--surface-2);
+    border-radius: 999px;
+    padding: 0.15rem;
+    gap: 0.15rem;
+  }
+  .spaces button {
+    border: none;
+    background: transparent;
+    border-radius: 999px;
+    padding: 0.2rem 0.8rem;
+    font-size: 0.85rem;
+  }
+  .spaces button.on {
+    background: var(--surface);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
   }
   .report {
     border-radius: 999px;
@@ -392,6 +525,29 @@
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
+  }
+
+  /* Sticky, so it shows even when the list is scrolled. */
+  .toast {
+    position: sticky;
+    bottom: 0.75rem;
+    z-index: 9;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--surface);
+    border: 1px solid var(--done);
+    border-radius: var(--radius);
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.2);
+    font-size: 0.9rem;
+  }
+  .toast-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .scrim {

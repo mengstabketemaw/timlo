@@ -133,6 +133,8 @@ export interface SyncInfo {
   default_key: string
 }
 
+/** Work and private tasks are kept apart; the app shows one at a time. */
+export type Space = 'work' | 'private'
 export type Stage = 'backlog' | 'active' | 'waiting' | 'done'
 export type StepKind = 'work' | 'waiting' | 'testing' | 'issue'
 
@@ -154,6 +156,7 @@ export interface Task {
   id: string
   title: string
   notes: string | null
+  space: Space
   stage: Stage
   done_at: number | null
   created_at: number
@@ -201,18 +204,22 @@ export const api = {
   saveTemplateBlocks: (id: string, blocks: BlockIn[]) => invoke<TemplateBlock[]>('save_template_blocks', { id, blocks }),
   week: () => invoke<(string | null)[]>('get_week'),
   setWeek: (weekday: number, templateId: string | null) => invoke<void>('set_week', { weekday, templateId }),
-  tasks: (showDone: boolean) => invoke<{ tasks: Task[]; done_count: number }>('list_tasks', { showDone }),
-  addTask: (title: string) => invoke<Task>('add_task', { title }),
+  tasks: (space: Space, showDone: boolean) =>
+    invoke<{ tasks: Task[]; done_count: number }>('list_tasks', { space, showDone }),
+  addTask: (title: string, space: Space) => invoke<Task>('add_task', { title, space }),
+  setTaskSpace: (id: string, space: Space) => invoke<void>('set_task_space', { id, space }),
   updateTask: (id: string, title: string, notes: string | null) => invoke<void>('update_task', { id, title, notes }),
   advanceTask: (id: string, step: StepIn, park: Park | null = null) => invoke<Task>('advance_task', { id, step, park }),
   pauseTask: (id: string) => invoke<void>('pause_task', { id }),
   finishTask: (id: string) => invoke<void>('finish_task', { id }),
+  /** Undo finishTask: back to the stage it was in. */
+  unfinishTask: (id: string) => invoke<Task>('unfinish_task', { id }),
   deleteTask: (id: string) => invoke<void>('delete_task', { id }),
   updateStep: (id: string, kind: StepKind, title: string, note: string | null, remindAt: number | null) =>
     invoke<void>('update_step', { id, kind, title, note, remindAt }),
   setStepReminder: (id: string, remindAt: number | null) => invoke<void>('set_step_reminder', { id, remindAt }),
   deleteStep: (id: string) => invoke<void>('delete_step', { id }),
-  taskReport: (from: string, to: string) => invoke<string>('task_report', { from, to }),
+  taskReport: (from: string, to: string, space: Space) => invoke<string>('task_report', { from, to, space }),
   shareText: (text: string) => invoke<void>('share_text', { text }),
   appVersion: () => invoke<string>('app_version'),
   installUpdate: (url: string) => invoke<void>('install_update', { url }),

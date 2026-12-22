@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     done_at     INTEGER,
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL,
-    deleted     INTEGER NOT NULL DEFAULT 0
+    deleted     INTEGER NOT NULL DEFAULT 0,
+    space       TEXT NOT NULL DEFAULT 'work'   -- work | private
 );
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks (parent_id);
 CREATE TABLE IF NOT EXISTS task_steps (
@@ -247,6 +248,7 @@ impl Store {
         conn.execute_batch(SCHEMA).context("creating schema")?;
         conn.execute_batch(&crate::sync::schema_sql()).context("creating sync tables")?;
         let store = Self { conn };
+        store.add_task_space()?;
         store.drop_subtasks()?;
         Ok(store)
     }

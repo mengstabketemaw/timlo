@@ -16,7 +16,7 @@ use planner_core::store::weekday_num;
 use planner_core::time::minute_of;
 use planner_core::settings::{fmt_quiet_hours, parse_quiet_hours};
 use planner_core::{
-    paths, BlockInput, DayBlock, FocusSession, Park, Settings, Status, StepInput, StepKind, Store, Task, Template,
+    paths, BlockInput, DayBlock, FocusSession, Park, Settings, Space, Status, StepInput, StepKind, Store, Task, Template,
     TemplateBlock,
 };
 use planner_sync::{LoginOutcome, SyncConfig};
@@ -565,13 +565,18 @@ struct TaskList {
 }
 
 #[tauri::command]
-fn list_tasks(state: State<AppState>, show_done: bool) -> CmdResult<TaskList> {
-    with_store(&state, |s| Ok(TaskList { tasks: s.tasks(show_done)?, done_count: s.done_task_count()? }))
+fn list_tasks(state: State<AppState>, show_done: bool, space: Space) -> CmdResult<TaskList> {
+    with_store(&state, |s| Ok(TaskList { tasks: s.tasks(space, show_done)?, done_count: s.done_task_count(space)? }))
 }
 
 #[tauri::command]
-fn add_task(state: State<AppState>, title: String) -> CmdResult<Task> {
-    write(&state, |s| s.add_task(&title))
+fn add_task(state: State<AppState>, title: String, space: Space) -> CmdResult<Task> {
+    write(&state, |s| s.add_task(&title, space))
+}
+
+#[tauri::command]
+fn set_task_space(state: State<AppState>, id: String, space: Space) -> CmdResult<()> {
+    write(&state, |s| s.set_task_space(&id, space))
 }
 
 #[tauri::command]
@@ -592,6 +597,11 @@ fn pause_task(state: State<AppState>, id: String) -> CmdResult<()> {
 #[tauri::command]
 fn finish_task(state: State<AppState>, id: String) -> CmdResult<()> {
     write(&state, |s| s.finish_task(&id))
+}
+
+#[tauri::command]
+fn unfinish_task(state: State<AppState>, id: String) -> CmdResult<Task> {
+    write(&state, |s| s.unfinish_task(&id))
 }
 
 #[tauri::command]
@@ -623,9 +633,9 @@ fn delete_step(state: State<AppState>, id: String) -> CmdResult<()> {
 
 /// A status update for `from..=to` (YYYY-MM-DD).
 #[tauri::command]
-fn task_report(state: State<AppState>, from: String, to: String) -> CmdResult<String> {
+fn task_report(state: State<AppState>, from: String, to: String, space: Space) -> CmdResult<String> {
     let (from, to) = (parse_date(&from)?, parse_date(&to)?);
-    with_store(&state, |s| planner_core::tasks::report(s, from, to, chrono::Utc::now().timestamp_millis()))
+    with_store(&state, |s| planner_core::tasks::report(s, space, from, to, chrono::Utc::now().timestamp_millis()))
 }
 
 /// Hand text to WhatsApp: the share sheet on Android, WhatsApp (web or
@@ -930,10 +940,12 @@ pub fn run() {
             set_week,
             list_tasks,
             add_task,
+            set_task_space,
             update_task,
             advance_task,
             pause_task,
             finish_task,
+            unfinish_task,
             delete_task,
             update_step,
             set_step_reminder,

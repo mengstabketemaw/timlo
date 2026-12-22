@@ -56,7 +56,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         name: "tasks",
         pk: "id",
-        cols: &["id", "parent_id", "title", "notes", "done", "done_at", "created_at", "updated_at", "deleted"],
+        cols: &["id", "parent_id", "title", "notes", "done", "done_at", "created_at", "updated_at", "deleted", "space"],
     },
     TableSpec {
         name: "task_steps",
@@ -243,25 +243,28 @@ impl Store {
 
     /// Apply rows pulled from the server. A row is written only if it is new
     /// here or its `updated_at` is newer than the local copy. Unknown keys
-    /// (`user_id`, `synced_at`) are ignored. Returns how many rows changed.
+    /// (`user_id`, `synced_at`) are ignored. A column the row lacks (the
+    /// server doesn't have it yet) keeps its local value, or its default.
+    /// Returns how many rows changed.
     pub fn sync_apply(&self, table_name: &str, rows: &[Map<String, Json>]) -> Result<usize> {
         let Some(spec) = table(table_name) else { bail!("unknown table {table_name:?}") };
-        let cols = spec.cols.join(", ");
-        let marks = (1..=spec.cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
-        let sets = spec
-            .cols
-            .iter()
-            .filter(|c| **c != spec.pk)
-            .map(|c| format!("{c} = excluded.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "INSERT INTO {name} ({cols}) VALUES ({marks})
-             ON CONFLICT({pk}) DO UPDATE SET {sets}
-             WHERE excluded.updated_at > {name}.updated_at",
-            name = spec.name,
-            pk = spec.pk,
-        );
+        let upsert = |cols: &[&str]| {
+            let marks = (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+            let sets = cols
+                .iter()
+                .filter(|c| **c != spec.pk)
+                .map(|c| format!("{c} = excluded.{c}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "INSERT INTO {name} ({cols}) VALUES ({marks})
+                 ON CONFLICT({pk}) DO UPDATE SET {sets}
+                 WHERE excluded.updated_at > {name}.updated_at",
+                name = spec.name,
+                cols = cols.join(", "),
+                pk = spec.pk,
+            )
+        };
         self.with_tx(|s| {
             s.conn.execute("UPDATE sync_ctl SET applying = 1", [])?;
             let mut changed = 0;
@@ -271,8 +274,10 @@ impl Store {
                 {
                     continue;
                 }
-                let values: Vec<Value> = spec.cols.iter().map(|c| from_json(row.get(*c))).collect();
-                changed += s.conn.execute(&sql, params_from_iter(values))?;
+                let cols: Vec<&str> =
+                    spec.cols.iter().copied().filter(|c| *c == spec.pk || row.contains_key(*c)).collect();
+                let values: Vec<Value> = cols.iter().map(|c| from_json(row.get(*c))).collect();
+                changed += s.conn.prepare_cached(&upsert(&cols))?.execute(params_from_iter(values))?;
             }
             s.conn.execute("UPDATE sync_ctl SET applying = 0", [])?;
             Ok(changed)
